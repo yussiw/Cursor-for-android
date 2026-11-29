@@ -13,6 +13,7 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import kotlin.math.max
@@ -23,21 +24,17 @@ class CursorService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var cursor: CursorView? = null
     private var cursorParams: WindowManager.LayoutParams? = null
-    private var touchCapture: TouchCaptureView? = null
-    private var captureParams: WindowManager.LayoutParams? = null
+    private var pad: ControlPadView? = null
 
-    private var lastX = 0f
-    private var lastY = 0f
     private var cursorX = 0f
     private var cursorY = 0f
     private var screenWidth = 0
     private var screenHeight = 0
-    private var isCapturing = false
-
-    private val captureFailsafe = Runnable {
-        // Never leave the full-screen touch interceptor attached after a stuck gesture.
-        stopCapturing()
-    }
+    private var downX = 0f
+    private var downY = 0f
+    private var lastX = 0f
+    private var lastY = 0f
+    private var moved = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -50,7 +47,7 @@ class CursorService : AccessibilityService() {
         cursorX = screenWidth / 2f
         cursorY = screenHeight / 2f
         showCursor()
-        showTouchCapture()
+        showControlPad()
     }
 
     private fun showCursor() {
@@ -74,124 +71,125 @@ class CursorService : AccessibilityService() {
         wm.addView(view, lp)
     }
 
-    private fun showTouchCapture() {
-        if (touchCapture != null) return
-        val view = TouchCaptureView()
+    private fun showControlPad() {
+        if (pad != null) return
+        val density = resources.displayMetrics.density
+        val size = (104 * density).toInt()
+        val margin = (22 * density).toInt()
+        val view = ControlPadView()
         val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
+            size, size,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
+            gravity = Gravity.BOTTOM or Gravity.END
+            x = margin
+            y = margin + (48 * density).toInt()
         }
-        touchCapture = view
-        captureParams = lp
-        // Add first; cursor is a separate, non-touchable window above it.
+        pad = view
         wm.addView(view, lp)
     }
 
     private fun moveCursor(dx: Float, dy: Float) {
-        cursorX = min(max(cursorX + dx, 0f), (screenWidth - 1).toFloat())
-        cursorY = min(max(cursorY + dy, 0f), (screenHeight - 1).toFloat())
+        val sensitivity = 1.8f
+        cursorX = min(max(cursorX + dx * sensitivity, 0f), (screenWidth - 1).toFloat())
+        cursorY = min(max(cursorY + dy * sensitivity, 0f), (screenHeight - 1).toFloat())
         val lp = cursorParams ?: return
         lp.x = cursorX.toInt()
         lp.y = cursorY.toInt()
         cursor?.let { try { wm.updateViewLayout(it, lp) } catch (_: Exception) {} }
     }
 
-    private fun startCapturing(x: Float, y: Float) {
-        isCapturing = true
-        lastX = x
-        lastY = y
-        handler.removeCallbacks(captureFailsafe)
-        handler.postDelayed(captureFailsafe, 2500L)
-    }
-
-    private fun stopCapturing() {
-        handler.removeCallbacks(captureFailsafe)
-        isCapturing = false
-        val view = touchCapture
-        touchCapture = null
-        captureParams = null
-        if (view != null) {
-            try { wm.removeView(view) } catch (_: Exception) {}
-        }
-        // Recreate the transparent input layer after the injected click completes.
-        handler.postDelayed({
-            if (cursor != null && touchCapture == null) {
-                try { showTouchCapture() } catch (_: Exception) {}
-            }
-        }, 180L)
-    }
-
     private fun clickAtCursor() {
         val density = resources.displayMetrics.density
-        // The pointer artwork's tip is near its upper-left corner.
         val x = min(max(cursorX + 4f * density, 0f), (screenWidth - 1).toFloat())
         val y = min(max(cursorY + 3f * density, 0f), (screenHeight - 1).toFloat())
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 70))
             .build()
-        dispatchGesture(gesture, object : GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) {
-                // Input capture is restored by stopCapturing's delayed task.
-            }
-            override fun onCancelled(gestureDescription: GestureDescription?) {
-                // Do not keep the screen intercepted if gesture injection fails.
-                handler.post { if (touchCapture == null && cursor != null) showTouchCapture() }
-            }
-        }, handler)
+        dispatchGesture(gesture, null, handler)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
-    override fun onInterrupt() { stopCapturing() }
+    override fun onInterrupt() {}
 
     override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
-        stopCapturing()
+        pad?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         cursor?.let { try { wm.removeView(it) } catch (_: Exception) {} }
+        pad = null
         cursor = null
         cursorParams = null
+        handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
-    private inner class TouchCaptureView : View(this@CursorService) {
-        init { setBackgroundColor(Color.TRANSPARENT) }
+    private inner class ControlPadView : View(this@CursorService) {
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            alpha = 58
+            style = Paint.Style.FILL
+        }
+        private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            alpha = 105
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f * resources.displayMetrics.density
+        }
+        private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            alpha = 135
+            style = Paint.Style.FILL
+        }
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val cx = width / 2f
+            val cy = height / 2f
+            val radius = min(cx, cy) - 2f
+            canvas.drawCircle(cx, cy, radius, fill)
+            canvas.drawCircle(cx, cy, radius, outline)
+            canvas.drawCircle(cx, cy, 3.5f * resources.displayMetrics.density, dot)
+        }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    startCapturing(event.rawX, event.rawY)
+                    downX = event.x
+                    downY = event.y
+                    lastX = event.x
+                    lastY = event.y
+                    moved = false
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (isCapturing) {
-                        val dx = event.rawX - lastX
-                        val dy = event.rawY - lastY
-                        lastX = event.rawX
-                        lastY = event.rawY
-                        moveCursor(dx, dy)
-                        handler.removeCallbacks(captureFailsafe)
-                        handler.postDelayed(captureFailsafe, 2500L)
+                    val totalX = event.x - downX
+                    val totalY = event.y - downY
+                    if (!moved && (kotlin.math.abs(totalX) > touchSlop || kotlin.math.abs(totalY) > touchSlop)) {
+                        moved = true
                     }
+                    if (moved) {
+                        moveCursor(event.x - lastX, event.y - lastY)
+                    }
+                    lastX = event.x
+                    lastY = event.y
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (isCapturing) {
-                        stopCapturing()
-                        handler.postDelayed({ if (cursor != null) clickAtCursor() }, 40L)
-                    }
+                    if (!moved) clickAtCursor()
+                    performClick()
                     return true
                 }
-                MotionEvent.ACTION_CANCEL -> {
-                    stopCapturing()
-                    return true
-                }
+                MotionEvent.ACTION_CANCEL -> return true
             }
+            return true
+        }
+
+        override fun performClick(): Boolean {
+            super.performClick()
             return true
         }
     }
