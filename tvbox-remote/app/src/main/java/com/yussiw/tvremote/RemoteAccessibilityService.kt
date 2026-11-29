@@ -95,43 +95,12 @@ class RemoteAccessibilityService : AccessibilityService() {
                     cursorView?.update(cursorX, cursorY)
                 }
             }
-            "CLICK" -> main.post { clickAtCursor() }
+            // Click injection is temporarily disabled: the Bedin Sat firmware\n            // crashes system_server when it receives a pointer event without\n            // a valid InputDevice. Keep cursor movement only until a safe\n            // hardware-backed input path is implemented.\n            "CLICK" -> Unit
             "TEXT" -> {
                 val value = try { String(Base64.decode(parts.getOrNull(1) ?: return, Base64.DEFAULT), Charsets.UTF_8) } catch (_: Exception) { return }
                 main.post { insertText(value) }
             }
         }
-    }
-
-    private fun clickAtCursor() {
-        // Avoid dispatchGesture: some Android TV firmware may reboot or crash
-        // when accessibility touch gestures are injected.
-        val root = rootInActiveWindow ?: return
-        try {
-            clickNodeAt(root, cursorX.toInt(), cursorY.toInt())
-        } finally {
-            root.recycle()
-        }
-    }
-
-    private fun clickNodeAt(node: AccessibilityNodeInfo, x: Int, y: Int): Boolean {
-        val bounds = android.graphics.Rect()
-        node.getBoundsInScreen(bounds)
-        if (!bounds.contains(x, y)) return false
-
-        // Prefer the deepest clickable child under the pointer.
-        for (i in node.childCount - 1 downTo 0) {
-            val child = node.getChild(i) ?: continue
-            val clicked = try {
-                clickNodeAt(child, x, y)
-            } finally {
-                child.recycle()
-            }
-            if (clicked) return true
-        }
-
-        return node.isEnabled && node.isClickable &&
-            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
     private fun insertText(value: String) {
