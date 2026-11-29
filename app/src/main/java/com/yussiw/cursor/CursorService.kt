@@ -24,10 +24,14 @@ class CursorService : AccessibilityService() {
     private data class FingerState(
         var lastX: Float,
         var lastY: Float,
+        val startX: Float,
+        val startY: Float,
         var moved: Boolean = false
     )
 
     private val fingers = mutableMapOf<Int, FingerState>()
+    private var remainderX = 0f
+    private var remainderY = 0f
     private val density: Float
         get() = resources.displayMetrics.density
     private val moveThreshold: Float
@@ -84,8 +88,14 @@ class CursorService : AccessibilityService() {
         }
 
         val size = view.layoutParams.width
-        lp.x = (lp.x + dx.toInt()).coerceIn(0, (display.x - size).coerceAtLeast(0))
-        lp.y = (lp.y + dy.toInt()).coerceIn(0, (display.y - size).coerceAtLeast(0))
+        val exactX = dx + remainderX
+        val exactY = dy + remainderY
+        val wholeX = exactX.toInt()
+        val wholeY = exactY.toInt()
+        remainderX = exactX - wholeX
+        remainderY = exactY - wholeY
+        lp.x = (lp.x + wholeX).coerceIn(0, (display.x - size).coerceAtLeast(0))
+        lp.y = (lp.y + wholeY).coerceIn(0, (display.y - size).coerceAtLeast(0))
         wm.updateViewLayout(view, lp)
     }
 
@@ -105,7 +115,9 @@ class CursorService : AccessibilityService() {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val index = event.actionIndex
                 val id = event.getPointerId(index)
-                fingers[id] = FingerState(event.getX(index), event.getY(index))
+                val x = event.getX(index)
+                val y = event.getY(index)
+                fingers[id] = FingerState(x, y, x, y)
             }
 
             MotionEvent.ACTION_MOVE -> {
@@ -120,7 +132,9 @@ class CursorService : AccessibilityService() {
                     val dx = currentX - finger.lastX
                     val dy = currentY - finger.lastY
 
-                    if (abs(dx) > moveThreshold || abs(dy) > moveThreshold) {
+                    if (abs(currentX - finger.startX) > moveThreshold ||
+                        abs(currentY - finger.startY) > moveThreshold
+                    ) {
                         finger.moved = true
                     }
                     totalDx += dx
