@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Cursor</string>
+    <string name="accessibility_description">Move and click with the floating cursor.</string>
+</resources>
