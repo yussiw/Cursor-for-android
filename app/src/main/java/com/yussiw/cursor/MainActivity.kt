@@ -23,7 +23,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
         val info = TextView(this).apply {
-            text = "Controle o cursor arrastando o dedo em qualquer lugar da tela. Solte sem mover para clicar."
+            text = "Arraste o dedo em qualquer lugar da tela para mover o cursor. Solte para clicar na posição dele."
             textSize = 16f
             gravity = Gravity.CENTER
             setPadding(0, 24, 0, 24)
@@ -33,7 +33,7 @@ class MainActivity : Activity() {
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
         val help = TextView(this).apply {
-            text = "Ative o serviço Cursor. Ele precisa do recurso de exploração por toque para acompanhar os movimentos em qualquer parte da tela. O ponteiro não bloqueia os toques na tela."
+            text = "Enquanto o Cursor estiver ativo, os toques são usados para controlar o ponteiro. Cada soltada gera um clique; rolagem e gestos multit toque ainda não são encaminhados."
             textSize = 14f
             gravity = Gravity.CENTER
             setPadding(0, 16, 0, 0)
