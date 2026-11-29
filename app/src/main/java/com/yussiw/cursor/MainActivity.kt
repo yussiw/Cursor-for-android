@@ -23,7 +23,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
         val info = TextView(this).apply {
-            text = "Um cursor de mouse flutuante, sem touchpad ou controles gigantes.\\n\\nArraste a seta para mover. Toque nela para clicar no local."
+            text = "Controle o cursor arrastando o dedo em qualquer lugar da tela. Solte sem mover para clicar."
             textSize = 16f
             gravity = Gravity.CENTER
             setPadding(0, 24, 0, 24)
@@ -33,7 +33,7 @@ class MainActivity : Activity() {
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
         val help = TextView(this).apply {
-            text = "Na tela de Acessibilidade, encontre Cursor e ative o serviço. Depois volte para qualquer app: a seta aparecerá."
+            text = "Ative o serviço Cursor. Ele precisa do recurso de exploração por toque para acompanhar os movimentos em qualquer parte da tela. O ponteiro não bloqueia os toques na tela."
             textSize = 14f
             gravity = Gravity.CENTER
             setPadding(0, 16, 0, 0)
