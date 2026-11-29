@@ -1,17 +1,21 @@
 # Cursor for Android
 
-Cursor flutuante minimalista: sem touchpad, joystick ou painel de setas.
+Cursor flutuante minimalista: sem touchpad, joystick, mousepad ou painel de setas.
 
-## Protótipo 0.1
-- Cursor sobre outros apps via AccessibilityService.
-- Arraste a seta para reposicionar.
-- Toque na seta para clicar na posição.
+## Protótipo
+
+- Ponteiro visual flutuante sobre outros apps via AccessibilityService.
+- Arraste o dedo em qualquer lugar da tela para mover o ponteiro relativamente ao movimento do dedo.
+- Solte sem mover para clicar na posição do ponteiro.
+- O ponteiro não captura os toques: a tela continua recebendo os eventos.
 - APK debug gerado pelo GitHub Actions.
 
 ## Instalação
+
 1. Instale Cursor.
 2. Abra e toque em **Ativar acessibilidade**.
 3. Ative o serviço Cursor nas configurações de Acessibilidade.
-4. Volte ao app: a seta aparecerá sobre outras telas.
+4. Autorize a exploração por toque, necessária para o Android entregar os movimentos globais ao serviço.
+5. Volte para qualquer app: arraste o dedo em qualquer lugar para mover o ponteiro e solte sem mover para clicar.
 
-> Protótipo inicial. A interação atual usa arrastar o próprio cursor e tocar nele para clicar; ainda não captura gestos na tela inteira.
+> O controle usa eventos globais de toque do serviço de acessibilidade. O comportamento pode variar entre versões e fabricantes do Android.
