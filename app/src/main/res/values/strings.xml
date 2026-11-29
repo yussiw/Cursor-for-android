@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">Cursor</string>
-    <string name="accessibility_description">Move and click with the floating cursor.</string>
+    <string name="accessibility_description">Controle um ponteiro flutuante e personalize sua aparência e velocidade.</string>
 </resources>
