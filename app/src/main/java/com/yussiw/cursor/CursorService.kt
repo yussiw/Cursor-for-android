@@ -146,8 +146,15 @@ class CursorService : AccessibilityService() {
 
     private fun clickAtCursor() {
         val density = resources.displayMetrics.density
-        val x = min(max(cursorX + 5f * density, 0f), (screenWidth - 1).toFloat())
-        val y = min(max(cursorY + 4f * density, 0f), (screenHeight - 1).toFloat())
+        // The arrow's actual hotspot is its tip (2dp, 1dp), not its top-left.
+        // Convert the overlay's local coordinates to physical screen coordinates
+        // so status/navigation-bar insets cannot shift the dispatched tap.
+        val screenOrigin = IntArray(2)
+        cursor?.getLocationOnScreen(screenOrigin)
+        val x = (screenOrigin[0] + cursorX + 2f * density)
+            .coerceIn(0f, (screenWidth - 1).toFloat())
+        val y = (screenOrigin[1] + cursorY + 1f * density)
+            .coerceIn(0f, (screenHeight - 1).toFloat())
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 65))
