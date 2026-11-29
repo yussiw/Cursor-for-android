@@ -17,22 +17,45 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.widget.FrameLayout
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.Executors
 
 class RemoteAccessibilityService : AccessibilityService() {
     companion object { const val PORT = 45821 }
 
     private val main = Handler(Looper.getMainLooper())
+    private val clickExecutor = Executors.newSingleThreadExecutor()
     private lateinit var windowManager: WindowManager
+    private var container: FrameLayout? = null
     private var cursorView: CursorView? = null
     @Volatile private var server: ServerSocket? = null
     @Volatile private var running = false
-    private var cursorX = 0f
-    private var cursorY = 0f
+    @Volatile private var cursorX = 0f
+    @Volatile private var cursorY = 0f
     private var screenW = 1
     private var screenH = 1
     private val speed = 1.8f
+
+    // Acumulador de movimento: junta vários MOVE em um único redesenho.
+    private val lock = Any()
+    private var pendingDx = 0f
+    private var pendingDy = 0f
+    private var moveScheduled = false
+
+    private val applyMove = Runnable {
+        var dx = 0f
+        var dy = 0f
+        synchronized(lock) {
+            dx = pendingDx; dy = pendingDy
+            pendingDx = 0f; pendingDy = 0f
+            moveScheduled = false
+        }
+        cursorX = (cursorX + dx * speed).coerceIn(0f, (screenW - 2).toFloat())
+        cursorY = (cursorY + dy * speed).coerceIn(0f, (screenH - 2).toFloat())
+        cursorView?.moveTo(cursorX, cursorY)
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -45,18 +68,23 @@ class RemoteAccessibilityService : AccessibilityService() {
     }
 
     private fun showCursor() {
-        if (cursorView != null) return
-        val view = CursorView()
+        if (container != null) return
+        val d = resources.displayMetrics.density
+        val cursor = CursorView()
+        val box = FrameLayout(this)
+        box.addView(cursor, FrameLayout.LayoutParams((26 * d).toInt(), (36 * d).toInt()))
         val params = WindowManager.LayoutParams(
             screenW, screenH, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.TOP or Gravity.START }
-        cursorView = view
-        windowManager.addView(view, params)
-        view.update(cursorX, cursorY)
+        container = box
+        cursorView = cursor
+        windowManager.addView(box, params)
+        cursor.moveTo(cursorX, cursorY)
     }
 
     private fun startServer() {
@@ -69,7 +97,6 @@ class RemoteAccessibilityService : AccessibilityService() {
                     while (running) handleClient(listener.accept())
                 }
             } catch (_: Exception) {
-                // O serviço pode ser parado enquanto espera uma conexão.
             } finally { running = false }
         }.apply { name = "TVMouseServer"; isDaemon = true }.start()
     }
@@ -77,6 +104,7 @@ class RemoteAccessibilityService : AccessibilityService() {
     private fun handleClient(client: Socket) {
         client.use { socket ->
             try {
+                socket.tcpNoDelay = true
                 val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
                 while (running && !socket.isClosed) {
                     val line = reader.readLine() ?: break
@@ -92,15 +120,16 @@ class RemoteAccessibilityService : AccessibilityService() {
             "MOVE" -> {
                 val dx = parts.getOrNull(1)?.toFloatOrNull() ?: return
                 val dy = parts.getOrNull(2)?.toFloatOrNull() ?: return
-                main.post {
-                    cursorX = (cursorX + dx * speed).coerceIn(0f, (screenW - 2).toFloat())
-                    cursorY = (cursorY + dy * speed).coerceIn(0f, (screenH - 2).toFloat())
-                    cursorView?.update(cursorX, cursorY)
+                synchronized(lock) {
+                    pendingDx += dx; pendingDy += dy
+                    if (!moveScheduled) { moveScheduled = true; main.post(applyMove) }
                 }
             }
-            // Clique via ACTION_CLICK (acessibilidade): NÃO gera MotionEvent,
-            // então não aciona o NavBarEventListener que derruba o system_server.
-            "CLICK" -> main.post { clickAtCursor() }
+            "CLICK" -> {
+                val x = cursorX.toInt()
+                val y = cursorY.toInt()
+                clickExecutor.execute { clickAt(x, y) }
+            }
             "TEXT" -> {
                 val value = try {
                     String(Base64.decode(parts.getOrNull(1) ?: return, Base64.DEFAULT), Charsets.UTF_8)
@@ -110,23 +139,19 @@ class RemoteAccessibilityService : AccessibilityService() {
         }
     }
 
-    // ---------- CLIQUE SEM EVENTO DE PONTEIRO ----------
+    // ---------- CLIQUE SEM EVENTO DE PONTEIRO (roda fora da thread principal) ----------
 
-    private fun clickAtCursor() {
-        val x = cursorX.toInt()
-        val y = cursorY.toInt()
-
-        // Percorre as janelas da mais alta (frente) para a mais baixa.
-        val wins = try { windows.sortedByDescending { it.layer } } catch (_: Exception) { emptyList<AccessibilityWindowInfo>() }
-        for (w in wins) {
-            if (w.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
-            val root = w.root ?: continue
-            if (tryClickIn(root, x, y)) return
-        }
-
-        // Fallback: janela ativa.
-        val active = rootInActiveWindow ?: return
-        tryClickIn(active, x, y)
+    private fun clickAt(x: Int, y: Int) {
+        try {
+            val wins = try { windows.sortedByDescending { it.layer } } catch (_: Exception) { emptyList<AccessibilityWindowInfo>() }
+            for (w in wins) {
+                if (w.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
+                val root = w.root ?: continue
+                if (tryClickIn(root, x, y)) return
+            }
+            val active = rootInActiveWindow ?: return
+            tryClickIn(active, x, y)
+        } catch (_: Exception) { }
     }
 
     private fun tryClickIn(root: AccessibilityNodeInfo, x: Int, y: Int): Boolean {
@@ -186,36 +211,37 @@ class RemoteAccessibilityService : AccessibilityService() {
         running = false
         try { server?.close() } catch (_: Exception) {}
         server = null
-        cursorView?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
+        clickExecutor.shutdownNow()
+        container?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
+        container = null
         cursorView = null
         main.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
+    // View pequena: mover = só mudar translationX/Y (sem onDraw, sem redesenhar a tela).
     private inner class CursorView : View(this@RemoteAccessibilityService) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        private var x = 0f
-        private var y = 0f
-        private val density = resources.displayMetrics.density
+        private val arrow = Path()
 
-        fun update(nx: Float, ny: Float) { x = nx; y = ny; invalidate() }
+        init {
+            val d = resources.displayMetrics.density
+            arrow.apply {
+                moveTo(2f * d, 2f * d); lineTo(2f * d, 26f * d); lineTo(8f * d, 20f * d)
+                lineTo(14f * d, 31f * d); lineTo(18f * d, 29f * d); lineTo(12f * d, 18f * d)
+                lineTo(22f * d, 17f * d); close()
+            }
+            paint.strokeWidth = 3f * d
+            paint.strokeJoin = Paint.Join.ROUND
+        }
+
+        fun moveTo(nx: Float, ny: Float) { translationX = nx; translationY = ny }
 
         override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            canvas.save()
-            canvas.translate(x, y)
-            val d = density
-            val arrow = Path().apply {
-                moveTo(1f * d, 1f * d); lineTo(1f * d, 25f * d); lineTo(7f * d, 19f * d)
-                lineTo(13f * d, 30f * d); lineTo(17f * d, 28f * d); lineTo(11f * d, 17f * d)
-                lineTo(21f * d, 16f * d); close()
-            }
-            paint.style = Paint.Style.STROKE; paint.strokeWidth = 3f * d
-            paint.strokeJoin = Paint.Join.ROUND; paint.color = Color.BLACK
+            paint.style = Paint.Style.STROKE; paint.color = Color.BLACK
             canvas.drawPath(arrow, paint)
             paint.style = Paint.Style.FILL; paint.color = Color.WHITE
             canvas.drawPath(arrow, paint)
-            canvas.restore()
         }
     }
 }
