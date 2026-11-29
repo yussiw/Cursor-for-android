@@ -104,9 +104,34 @@ class RemoteAccessibilityService : AccessibilityService() {
     }
 
     private fun clickAtCursor() {
-        val path = Path().apply { moveTo(cursorX, cursorY) }
-        val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 70)).build()
-        dispatchGesture(gesture, null, main)
+        // Avoid dispatchGesture: some Android TV firmware may reboot or crash
+        // when accessibility touch gestures are injected.
+        val root = rootInActiveWindow ?: return
+        try {
+            clickNodeAt(root, cursorX.toInt(), cursorY.toInt())
+        } finally {
+            root.recycle()
+        }
+    }
+
+    private fun clickNodeAt(node: AccessibilityNodeInfo, x: Int, y: Int): Boolean {
+        val bounds = android.graphics.Rect()
+        node.getBoundsInScreen(bounds)
+        if (!bounds.contains(x, y)) return false
+
+        // Prefer the deepest clickable child under the pointer.
+        for (i in node.childCount - 1 downTo 0) {
+            val child = node.getChild(i) ?: continue
+            val clicked = try {
+                clickNodeAt(child, x, y)
+            } finally {
+                child.recycle()
+            }
+            if (clicked) return true
+        }
+
+        return node.isEnabled && node.isClickable &&
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
     private fun insertText(value: String) {
