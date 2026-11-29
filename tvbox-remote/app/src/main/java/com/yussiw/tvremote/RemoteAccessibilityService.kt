@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -38,7 +39,6 @@ class RemoteAccessibilityService : AccessibilityService() {
     private var screenH = 1
     private val speed = 1.8f
 
-    // Acumulador de movimento: junta vários MOVE em um único redesenho.
     private val lock = Any()
     private var pendingDx = 0f
     private var pendingDy = 0f
@@ -136,10 +136,14 @@ class RemoteAccessibilityService : AccessibilityService() {
                 } catch (_: Exception) { return }
                 main.post { insertText(value) }
             }
+            "KEY" -> {
+                val name = parts.getOrNull(1) ?: return
+                main.post { try { handleKey(name) } catch (_: Exception) { } }
+            }
         }
     }
 
-    // ---------- CLIQUE SEM EVENTO DE PONTEIRO (roda fora da thread principal) ----------
+    // ---------- CLIQUE SEM EVENTO DE PONTEIRO ----------
 
     private fun clickAt(x: Int, y: Int) {
         try {
@@ -178,19 +182,134 @@ class RemoteAccessibilityService : AccessibilityService() {
         return n
     }
 
-    // ---------- TEXTO ----------
+    // ---------- TECLADO (edita texto pela acessibilidade, sem MotionEvent/KeyEvent) ----------
+
+    // Campo de texto que realmente tem o foco de entrada.
+    private fun focusedEditable(): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        val f = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        return if (f != null && f.isEditable) f else null
+    }
+
+    // Campo focado ou, se não houver, o primeiro campo editável da tela.
+    private fun targetEditable(): AccessibilityNodeInfo? {
+        val root = rootInActiveWindow ?: return null
+        val f = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (f != null && f.isEditable) return f
+        return findEditable(root)
+    }
+
+    private fun currentText(node: AccessibilityNodeInfo): String {
+        if (Build.VERSION.SDK_INT >= 26 && node.isShowingHintText) return ""
+        return node.text?.toString().orEmpty()
+    }
+
+    private fun selection(node: AccessibilityNodeInfo, len: Int): Pair<Int, Int> {
+        var s = node.textSelectionStart
+        var e = node.textSelectionEnd
+        if (s < 0 || e < 0) { s = len; e = len }
+        return minOf(s, e).coerceIn(0, len) to maxOf(s, e).coerceIn(0, len)
+    }
+
+    private fun setCaret(node: AccessibilityNodeInfo, start: Int, end: Int) {
+        val args = Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+        }
+        node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
+    }
+
+    private fun setTextAndCaret(node: AccessibilityNodeInfo, text: String, caret: Int) {
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        setCaret(node, caret, caret)
+    }
 
     private fun insertText(value: String) {
+        val node = targetEditable() ?: return
+        val cur = currentText(node)
+        val (s, e) = selection(node, cur.length)
+        setTextAndCaret(node, cur.substring(0, s) + value + cur.substring(e), s + value.length)
+    }
+
+    private fun moveFocus(direction: Int) {
         val root = rootInActiveWindow ?: return
-        val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: findEditable(root)
-        if (node != null) {
-            val args = Bundle().apply {
-                putCharSequence(
-                    AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                    node.text?.toString().orEmpty() + value
-                )
+        val from = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY) ?: return
+        val to = from.focusSearch(direction) ?: return
+        to.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+    }
+
+    private fun activateFocused() {
+        val root = rootInActiveWindow ?: return
+        val f = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY) ?: return
+        f.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    }
+
+    private fun handleKey(name: String) {
+        when (name) {
+            "ESC" -> performGlobalAction(GLOBAL_ACTION_BACK)
+
+            "BACKSPACE" -> {
+                val node = targetEditable() ?: return
+                val cur = currentText(node)
+                val (s, e) = selection(node, cur.length)
+                if (s != e) setTextAndCaret(node, cur.removeRange(s, e), s)
+                else if (s > 0) setTextAndCaret(node, cur.removeRange(s - 1, s), s - 1)
             }
-            node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            "DELETE" -> {
+                val node = targetEditable() ?: return
+                val cur = currentText(node)
+                val (s, e) = selection(node, cur.length)
+                if (s != e) setTextAndCaret(node, cur.removeRange(s, e), s)
+                else if (s < cur.length) setTextAndCaret(node, cur.removeRange(s, s + 1), s)
+            }
+
+            "LEFT", "RIGHT" -> {
+                val node = focusedEditable()
+                if (node == null) {
+                    moveFocus(if (name == "LEFT") View.FOCUS_LEFT else View.FOCUS_RIGHT)
+                } else {
+                    val cur = currentText(node)
+                    val (s, e) = selection(node, cur.length)
+                    val c = if (name == "LEFT") { if (s != e) s else maxOf(0, s - 1) }
+                            else { if (s != e) e else minOf(cur.length, e + 1) }
+                    setCaret(node, c, c)
+                }
+            }
+            "UP" -> moveFocus(View.FOCUS_UP)
+            "DOWN" -> moveFocus(View.FOCUS_DOWN)
+            "TAB" -> moveFocus(View.FOCUS_FORWARD)
+
+            "HOME", "END" -> {
+                val node = targetEditable() ?: return
+                val len = currentText(node).length
+                val c = if (name == "HOME") 0 else len
+                setCaret(node, c, c)
+            }
+            "SELECT_ALL" -> {
+                val node = targetEditable() ?: return
+                setCaret(node, 0, currentText(node).length)
+            }
+            "COPY" -> targetEditable()?.performAction(AccessibilityNodeInfo.ACTION_COPY)
+            "PASTE" -> targetEditable()?.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            "CUT" -> targetEditable()?.performAction(AccessibilityNodeInfo.ACTION_CUT)
+
+            "ENTER" -> {
+                val node = focusedEditable()
+                if (node == null) {
+                    activateFocused()
+                } else if (node.isMultiLine) {
+                    insertText("\n")
+                } else if (Build.VERSION.SDK_INT >= 30) {
+                    node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                } else {
+                    activateFocused()
+                }
+            }
         }
     }
 
@@ -219,7 +338,6 @@ class RemoteAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    // View pequena: mover = só mudar translationX/Y (sem onDraw, sem redesenhar a tela).
     private inner class CursorView : View(this@RemoteAccessibilityService) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val arrow = Path()
