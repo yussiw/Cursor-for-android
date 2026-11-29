@@ -123,7 +123,7 @@ class CursorService : AccessibilityService() {
                     if (!moved) {
                         val location = IntArray(2)
                         getLocationOnScreen(location)
-                        click(location[0] + width / 2f, location[1] + height / 2f)
+                        val d = resources.displayMetrics.density\n                        click(location[0] + 4f * d, location[1] + 3f * d)
                     }
                     performClick()
                     return true
