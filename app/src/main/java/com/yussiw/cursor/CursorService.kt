@@ -2,12 +2,17 @@ package com.yussiw.cursor
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Point
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -16,25 +21,39 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
 class CursorService : AccessibilityService() {
     private lateinit var wm: WindowManager
     private val handler = Handler(Looper.getMainLooper())
-    private var cursor: CursorView? = null
-    private var cursorParams: WindowManager.LayoutParams? = null
+    private var cursor: CursorLayer? = null
     private var pad: ControlPadView? = null
-
     private var cursorX = 0f
     private var cursorY = 0f
     private var screenWidth = 0
     private var screenHeight = 0
+    private var sensitivity = 2.0f
+    private var cursorSize = 30f
+    private var cursorColor = Color.WHITE
+    private var padSize = 96
+    private var padOpacity = 42
     private var downX = 0f
     private var downY = 0f
     private var lastX = 0f
     private var lastY = 0f
     private var moved = false
+    private var receiverRegistered = false
+
+    private val settingsReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            loadSettings()
+            cursor?.updateStyle(cursorSize, cursorColor)
+            pad?.updateStyle(padOpacity)
+            resizePad()
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -44,18 +63,30 @@ class CursorService : AccessibilityService() {
         wm.defaultDisplay.getRealSize(displaySize)
         screenWidth = displaySize.x
         screenHeight = displaySize.y
-        cursorX = screenWidth / 2f
-        cursorY = screenHeight / 2f
+        loadSettings()
+        cursorX = screenWidth * 0.48f
+        cursorY = screenHeight * 0.48f
+        val filter = IntentFilter(CursorPrefs.ACTION_CHANGED)
+        registerReceiver(settingsReceiver, filter)
+        receiverRegistered = true
         showCursor()
         showControlPad()
     }
 
+    private fun loadSettings() {
+        val p = getSharedPreferences(CursorPrefs.FILE, MODE_PRIVATE)
+        sensitivity = p.getFloat(CursorPrefs.SENSITIVITY, 2.0f)
+        cursorSize = p.getFloat(CursorPrefs.CURSOR_SIZE, 30f)
+        cursorColor = p.getInt(CursorPrefs.CURSOR_COLOR, Color.WHITE)
+        padSize = p.getInt(CursorPrefs.PAD_SIZE, 96)
+        padOpacity = p.getInt(CursorPrefs.PAD_OPACITY, 42)
+    }
+
     private fun showCursor() {
         if (cursor != null) return
-        val size = (36 * resources.displayMetrics.density).toInt()
-        val view = CursorView(this)
+        val view = CursorLayer(this).apply { updateStyle(cursorSize, cursorColor) }
         val lp = WindowManager.LayoutParams(
-            size, size,
+            screenWidth, screenHeight,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -63,22 +94,19 @@ class CursorService : AccessibilityService() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = cursorX.toInt()
-            y = cursorY.toInt()
         }
         cursor = view
-        cursorParams = lp
         wm.addView(view, lp)
+        view.updatePosition(cursorX, cursorY)
     }
 
     private fun showControlPad() {
         if (pad != null) return
         val density = resources.displayMetrics.density
-        val size = (104 * density).toInt()
-        val margin = (22 * density).toInt()
-        val view = ControlPadView()
+        val margin = (18 * density).toInt()
+        val view = ControlPadView().apply { updateStyle(padOpacity) }
         val lp = WindowManager.LayoutParams(
-            size, size,
+            (padSize * density).toInt(), (padSize * density).toInt(),
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -86,29 +114,43 @@ class CursorService : AccessibilityService() {
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.END
             x = margin
-            y = margin + (48 * density).toInt()
+            y = margin + (42 * density).toInt()
         }
         pad = view
         wm.addView(view, lp)
     }
 
+    private fun resizePad() {
+        val view = pad ?: return
+        val density = resources.displayMetrics.density
+        val margin = (18 * density).toInt()
+        val lp = view.layoutParams as? WindowManager.LayoutParams ?: return
+        val newSize = (padSize * density).toInt()
+        if (lp.width != newSize || lp.height != newSize) {
+            lp.width = newSize
+            lp.height = newSize
+            lp.x = margin
+            lp.y = margin + (42 * density).toInt()
+            try { wm.updateViewLayout(view, lp) } catch (_: Exception) {}
+        }
+    }
+
     private fun moveCursor(dx: Float, dy: Float) {
-        val sensitivity = 1.8f
-        cursorX = min(max(cursorX + dx * sensitivity, 0f), (screenWidth - 1).toFloat())
-        cursorY = min(max(cursorY + dy * sensitivity, 0f), (screenHeight - 1).toFloat())
-        val lp = cursorParams ?: return
-        lp.x = cursorX.toInt()
-        lp.y = cursorY.toInt()
-        cursor?.let { try { wm.updateViewLayout(it, lp) } catch (_: Exception) {} }
+        val density = resources.displayMetrics.density
+        val maxX = (screenWidth - cursorSize * density - 2f).coerceAtLeast(0f)
+        val maxY = (screenHeight - cursorSize * density - 2f).coerceAtLeast(0f)
+        cursorX = min(max(cursorX + dx * sensitivity, 0f), maxX)
+        cursorY = min(max(cursorY + dy * sensitivity, 0f), maxY)
+        cursor?.updatePosition(cursorX, cursorY)
     }
 
     private fun clickAtCursor() {
         val density = resources.displayMetrics.density
-        val x = min(max(cursorX + 4f * density, 0f), (screenWidth - 1).toFloat())
-        val y = min(max(cursorY + 3f * density, 0f), (screenHeight - 1).toFloat())
+        val x = min(max(cursorX + 5f * density, 0f), (screenWidth - 1).toFloat())
+        val y = min(max(cursorY + 4f * density, 0f), (screenHeight - 1).toFloat())
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 70))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 65))
             .build()
         dispatchGesture(gesture, null, handler)
     }
@@ -117,33 +159,33 @@ class CursorService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onDestroy() {
+        if (receiverRegistered) {
+            try { unregisterReceiver(settingsReceiver) } catch (_: Exception) {}
+            receiverRegistered = false
+        }
         pad?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         cursor?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         pad = null
         cursor = null
-        cursorParams = null
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
     private inner class ControlPadView : View(this@CursorService) {
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.BLACK
-            alpha = 58
-            style = Paint.Style.FILL
-        }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; style = Paint.Style.FILL }
         private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            alpha = 105
-            style = Paint.Style.STROKE
-            strokeWidth = 1.5f * resources.displayMetrics.density
+            color = Color.WHITE; style = Paint.Style.STROKE
+            strokeWidth = 1.4f * resources.displayMetrics.density
         }
-        private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            alpha = 135
-            style = Paint.Style.FILL
-        }
+        private val center = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL }
         private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+
+        fun updateStyle(opacity: Int) {
+            fill.alpha = opacity.coerceIn(10, 90)
+            outline.alpha = (opacity + 45).coerceIn(55, 180)
+            center.alpha = 150
+            invalidate()
+        }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
@@ -152,30 +194,21 @@ class CursorService : AccessibilityService() {
             val radius = min(cx, cy) - 2f
             canvas.drawCircle(cx, cy, radius, fill)
             canvas.drawCircle(cx, cy, radius, outline)
-            canvas.drawCircle(cx, cy, 3.5f * resources.displayMetrics.density, dot)
+            canvas.drawCircle(cx, cy, 3.2f * resources.displayMetrics.density, center)
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    downX = event.x
-                    downY = event.y
-                    lastX = event.x
-                    lastY = event.y
+                    downX = event.x; downY = event.y
+                    lastX = event.x; lastY = event.y
                     moved = false
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val totalX = event.x - downX
-                    val totalY = event.y - downY
-                    if (!moved && (kotlin.math.abs(totalX) > touchSlop || kotlin.math.abs(totalY) > touchSlop)) {
-                        moved = true
-                    }
-                    if (moved) {
-                        moveCursor(event.x - lastX, event.y - lastY)
-                    }
-                    lastX = event.x
-                    lastY = event.y
+                    if (!moved && (abs(event.x - downX) > touchSlop || abs(event.y - downY) > touchSlop)) moved = true
+                    if (moved) moveCursor(event.x - lastX, event.y - lastY)
+                    lastX = event.x; lastY = event.y
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
@@ -194,29 +227,61 @@ class CursorService : AccessibilityService() {
         }
     }
 
-    private class CursorView(context: android.content.Context) : View(context) {
+    private class CursorLayer(context: Context) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var x = 0f
+        private var y = 0f
+        private var sizeDp = 30f
+        private var color = Color.WHITE
+        private val density = resources.displayMetrics.density
+        private val dirty = Rect()
+
+        init { setLayerType(View.LAYER_TYPE_HARDWARE, null) }
+
+        fun updateStyle(size: Float, tint: Int) {
+            sizeDp = size.coerceIn(20f, 52f)
+            color = tint
+            invalidate()
+        }
+
+        fun updatePosition(newX: Float, newY: Float) {
+            val oldX = x
+            val oldY = y
+            x = newX
+            y = newY
+            val extent = (sizeDp * 1.15f * density).toInt() + 4
+            if (width > 0 && height > 0) {
+                dirty.set(oldX.toInt() - 3, oldY.toInt() - 3, oldX.toInt() + extent, oldY.toInt() + extent)
+                invalidate(dirty)
+                dirty.set(x.toInt() - 3, y.toInt() - 3, x.toInt() + extent, y.toInt() + extent)
+                invalidate(dirty)
+            } else invalidate()
+        }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            val d = resources.displayMetrics.density
+            val d = density * (sizeDp / 30f)
+            canvas.save()
+            canvas.translate(x, y)
             val path = Path().apply {
-                moveTo(4*d, 3*d)
-                lineTo(4*d, 27*d)
-                lineTo(10*d, 20*d)
-                lineTo(16*d, 31*d)
-                lineTo(20*d, 29*d)
-                lineTo(14*d, 18*d)
-                lineTo(24*d, 17*d)
+                moveTo(2*d, 1*d)
+                lineTo(2*d, 27*d)
+                lineTo(9*d, 20*d)
+                lineTo(15*d, 31*d)
+                lineTo(19*d, 29*d)
+                lineTo(13*d, 18*d)
+                lineTo(23*d, 17*d)
                 close()
             }
-            paint.color = Color.WHITE
+            paint.color = Color.argb(190, 0, 0, 0)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 3.2f * d
+            paint.strokeJoin = Paint.Join.ROUND
+            canvas.drawPath(path, paint)
+            paint.color = color
             paint.style = Paint.Style.FILL
             canvas.drawPath(path, paint)
-            paint.color = Color.BLACK
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 1.8f*d
-            canvas.drawPath(path, paint)
+            canvas.restore()
         }
     }
 }
