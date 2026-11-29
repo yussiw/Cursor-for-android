@@ -23,7 +23,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
         val info = TextView(this).apply {
-            text = "Arraste o dedo em qualquer lugar da tela para mover o cursor. Solte para clicar na posição dele."
+            text = "Use o pequeno círculo flutuante para mover o cursor. Arraste dentro dele para movimentar; toque nele para clicar. O restante da tela continua recebendo toques normalmente."
             textSize = 16f
             gravity = Gravity.CENTER
             setPadding(0, 24, 0, 24)
@@ -33,7 +33,7 @@ class MainActivity : Activity() {
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
         val help = TextView(this).apply {
-            text = "Enquanto o Cursor estiver ativo, os toques são usados para controlar o ponteiro. Cada soltada gera um clique; rolagem e gestos multit toque ainda não são encaminhados."
+            text = "O controle fica no canto inferior direito. O cursor pode ser movido sobre qualquer parte da tela, enquanto os toques fora do círculo continuam funcionando normalmente."
             textSize = 14f
             gravity = Gravity.CENTER
             setPadding(0, 16, 0, 0)
