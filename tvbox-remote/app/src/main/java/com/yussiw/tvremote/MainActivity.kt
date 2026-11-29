@@ -21,6 +21,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import java.io.BufferedWriter
 import java.net.Socket
+import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
@@ -108,6 +109,7 @@ class MainActivity : Activity() {
                 io.execute {
                     try {
                         val s = Socket(address, RemoteAccessibilityService.PORT)
+                        s.tcpNoDelay = true // envia cada pacote na hora, sem esperar juntar
                         val out = s.getOutputStream().bufferedWriter(Charsets.UTF_8)
                         socket = s; writer = out
                         runOnUiThread { status?.text = "Conectado a $address" }
@@ -185,6 +187,8 @@ class MainActivity : Activity() {
         private val slop = ViewConfiguration.get(context).scaledTouchSlop
         private var lastX = 0f; private var lastY = 0f
         private var downX = 0f; private var downY = 0f
+        private var accX = 0f; private var accY = 0f
+        private var lastSend = 0L
         private var moved = false
 
         override fun onDraw(canvas: Canvas) {
@@ -195,20 +199,44 @@ class MainActivity : Activity() {
             canvas.drawCircle(width / 2f, height / 2f, dp(4).toFloat(), dot)
         }
 
+        private fun flushMove() {
+            if (accX != 0f || accY != 0f) {
+                // Locale.US: evita "1,5" (vírgula) em celulares em português.
+                send(String.format(Locale.US, "MOVE|%.1f|%.1f", accX, accY))
+                accX = 0f; accY = 0f
+            }
+        }
+
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { downX = event.x; downY = event.y; lastX = event.x; lastY = event.y; moved = false; return true }
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x; downY = event.y; lastX = event.x; lastY = event.y
+                    moved = false; accX = 0f; accY = 0f
+                    return true
+                }
                 MotionEvent.ACTION_MOVE -> {
                     if (!moved && (abs(event.x - downX) > slop || abs(event.y - downY) > slop)) moved = true
-                    if (moved) send("MOVE|" + (event.x - lastX) + "|" + (event.y - lastY))
+                    if (moved) {
+                        accX += event.x - lastX; accY += event.y - lastY
+                        // No máximo ~60 envios por segundo, acumulando o movimento entre eles.
+                        if (event.eventTime - lastSend >= 16) {
+                            flushMove()
+                            lastSend = event.eventTime
+                        }
+                    }
                     lastX = event.x; lastY = event.y
                     return true
                 }
-                MotionEvent.ACTION_UP -> { if (!moved) send("CLICK"); performClick(); return true }
-                MotionEvent.ACTION_CANCEL -> return true
+                MotionEvent.ACTION_UP -> {
+                    if (moved) flushMove() else send("CLICK")
+                    performClick()
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> { flushMove(); return true }
             }
             return true
         }
+
         override fun performClick(): Boolean { super.performClick(); return true }
     }
 
